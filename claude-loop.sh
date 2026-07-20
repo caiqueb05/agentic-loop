@@ -17,6 +17,12 @@
 #
 # Knobs (variaveis de ambiente):
 #   CLAUDE      caminho do CLI claude          (default: claude no PATH)
+#   AUTH do Claude headless (VM/CI): prefira CLAUDE_CODE_OAUTH_TOKEN — gere com
+#               `claude setup-token`, usa sua ASSINATURA (custo marginal ~zero,
+#               limites de 5h valem; e por isso que o failover pro Cursor existe).
+#               ANTHROPIC_API_KEY tambem autentica, mas e PAGO por token (fura o
+#               limite ao custo de $). O Claude Code le a env var sozinho — o
+#               script nao precisa de flag; basta exportar antes de rodar o loop.
 #   MODEL       modelo                          (default: claude-fable-5)
 #   EFFORT      low | medium | high | max       (default: high)
 #   MAX_ITERS   teto de iteracoes               (default: 50)
