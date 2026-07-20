@@ -33,6 +33,9 @@
 #   CURSOR_MODEL modelo do cursor-agent          (default: cursor-grok-4.5-high)
 #   CURSOR_FALLBACK auto | off. auto = usa o Cursor se cursor-agent existir; off = nunca
 #               (comportamento antigo: dorme ate o Claude resetar).  (default: auto)
+#   EXECUTOR    auto | claude | cursor. Forca o executor (default: auto = choose_executor).
+#               cursor = testa o path do Cursor sem esperar o limite do Claude.
+#               No Windows: CURSOR=./cursor/cursor-wsl.sh EXECUTOR=cursor ./claude-loop.sh "..."
 #   DONE_CHECK  comando shell; o loop PARA quando ele retorna 0 (default: roda 1x e sai)
 #   PROMPT_FILE arquivo com o prompt (alternativa ao argumento)
 #   LOGDIR      pasta p/ log de cada iteracao (default: ./claude-loop-logs). Por iteracao:
@@ -76,6 +79,7 @@ MAX_ITERS="${MAX_ITERS:-50}"
 CURSOR="${CURSOR:-cursor-agent}"
 CURSOR_MODEL="${CURSOR_MODEL:-cursor-grok-4.5-high}"
 CURSOR_FALLBACK="${CURSOR_FALLBACK:-auto}"
+EXECUTOR="${EXECUTOR:-auto}"                         # auto | claude | cursor
 CLAUDE_BLOCK_FALLBACK="${CLAUDE_BLOCK_FALLBACK:-1800}"  # se o reset nao parsear, bloqueia o Claude por este tanto (s)
 PROMPT="${1:-}"; [ -z "$PROMPT" ] && [ -n "${PROMPT_FILE:-}" ] && PROMPT="$(cat "$PROMPT_FILE")"
 [ -z "$PROMPT" ] && { echo "erro: forneca um prompt (argumento) ou PROMPT_FILE=<arquivo>" >&2; exit 2; }
@@ -99,8 +103,13 @@ claude_reset_epoch() {
   echo "$target"
 }
 # choose_executor RESET_EPOCH NOW -> "cursor" enquanto o Claude estiver bloqueado e o Cursor disponivel; senao "claude".
+# EXECUTOR=cursor|claude forca o path (pra teste / cursor-only); auto = logica de failover.
 choose_executor() {
   local reset_epoch="$1" now="$2"
+  case "${EXECUTOR:-auto}" in
+    cursor) echo cursor; return ;;
+    claude) echo claude; return ;;
+  esac
   if [ "$reset_epoch" -gt "$now" ] && cursor_ok; then echo cursor; else echo claude; fi
 }
 wait_reset()   {

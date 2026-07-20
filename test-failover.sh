@@ -42,4 +42,15 @@ RAWLOG="$(mktemp)"; echo "You've hit your limit · resets 3:00pm" > "$RAWLOG"
 rate_limited && ok "rate_limited detecta limite do Claude" || bad "rate_limited nao detectou"
 rm -f "$RAWLOG"
 
+# 7) EXECUTOR=cursor forca cursor mesmo sem bloqueio
+EXECUTOR=cursor
+cursor_ok() { return 0; }
+eq "$(choose_executor "$past" "$now")" "cursor" "EXECUTOR=cursor forca cursor"
+
+# 8) EXECUTOR=claude forca claude mesmo bloqueado + Cursor ok
+EXECUTOR=claude
+cursor_ok() { return 0; }
+eq "$(choose_executor "$future" "$now")" "claude" "EXECUTOR=claude forca claude"
+EXECUTOR=auto
+
 [ "$fail" -eq 0 ] && echo "TODOS OS TESTES PASSARAM" || { echo "HOUVE FALHAS"; exit 1; }
