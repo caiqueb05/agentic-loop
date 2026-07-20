@@ -20,6 +20,13 @@
 #   MODEL       modelo                          (default: claude-fable-5)
 #   EFFORT      low | medium | high | max       (default: high)
 #   MAX_ITERS   teto de iteracoes               (default: 50)
+#   CURSOR      caminho do cursor-agent (failover quando o Claude estoura o limite).
+#               Default: cursor-agent no PATH. No Windows, aponte para um wrapper que
+#               chame o WSL (ex.: CURSOR=~/bin/cursor-wsl.sh). AFK real roda na VM Linux
+#               com os dois CLIs nativos.
+#   CURSOR_MODEL modelo do cursor-agent          (default: cursor-grok-4.5-high)
+#   CURSOR_FALLBACK auto | off. auto = usa o Cursor se cursor-agent existir; off = nunca
+#               (comportamento antigo: dorme ate o Claude resetar).  (default: auto)
 #   DONE_CHECK  comando shell; o loop PARA quando ele retorna 0 (default: roda 1x e sai)
 #   PROMPT_FILE arquivo com o prompt (alternativa ao argumento)
 #   LOGDIR      pasta p/ log de cada iteracao (default: ./claude-loop-logs). Por iteracao:
@@ -60,6 +67,10 @@ CLAUDE="${CLAUDE:-claude}"
 MODEL="${MODEL:-claude-fable-5}"
 EFFORT="${EFFORT:-high}"
 MAX_ITERS="${MAX_ITERS:-50}"
+CURSOR="${CURSOR:-cursor-agent}"
+CURSOR_MODEL="${CURSOR_MODEL:-cursor-grok-4.5-high}"
+CURSOR_FALLBACK="${CURSOR_FALLBACK:-auto}"
+CLAUDE_BLOCK_FALLBACK="${CLAUDE_BLOCK_FALLBACK:-1800}"  # se o reset nao parsear, bloqueia o Claude por este tanto (s)
 PROMPT="${1:-}"; [ -z "$PROMPT" ] && [ -n "${PROMPT_FILE:-}" ] && PROMPT="$(cat "$PROMPT_FILE")"
 [ -z "$PROMPT" ] && { echo "erro: forneca um prompt (argumento) ou PROMPT_FILE=<arquivo>" >&2; exit 2; }
 LOGDIR="${LOGDIR:-./claude-loop-logs}"; mkdir -p "$LOGDIR"
@@ -67,14 +78,31 @@ BACKOFF=300; MAX_BACKOFF=3600   # backoff de fallback: 5min -> 1h
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 run()          { "$CLAUDE" -p --model "$MODEL" --effort "$EFFORT" --dangerously-skip-permissions --output-format stream-json --verbose "$1" 2>&1 | tee "$RAWLOG" | node "$SCRIPT_DIR/render-log.js" | tee "$LOG"; return "${PIPESTATUS[0]}"; }
+# Cursor nao fala o stream-json do Claude: log direto (sem render-log.js).
+run_cursor()   { "$CURSOR" -p --force --model "$CURSOR_MODEL" "$1" 2>&1 | tee "$RAWLOG" | tee "$LOG"; return "${PIPESTATUS[0]}"; }
 rate_limited() { grep -qiE "hit your limit|limit reached|reached .*limit|usage limit|rate limit|resets?[[:space:]]+[0-9]|too many requests|overloaded|429" "$RAWLOG"; }
-wait_reset()   {
-  # dorme ate a hora que o CLI informa ("resets 12:30am"); se nao parsear, backoff cego
+cursor_rate_limited() { grep -qiE "usage limit|rate limit|quota|too many requests|429|not enough|out of|insufficient" "$RAWLOG"; }
+cursor_ok()    { [ "$CURSOR_FALLBACK" = off ] && return 1; command -v "$CURSOR" >/dev/null 2>&1; }
+# claude_reset_epoch: epoch do reset informado no RAWLOG ("resets 12:30am"); 0 se nao parsear.
+claude_reset_epoch() {
   local rt target now
   rt=$(grep -oiE 'resets?[[:space:]]+[0-9]{1,2}:[0-9]{2}[[:space:]]*[ap]m' "$RAWLOG" | grep -oiE '[0-9]{1,2}:[0-9]{2}[[:space:]]*[ap]m' | head -1)
-  if [ -n "$rt" ] && target=$(date -d "$rt" +%s 2>/dev/null) && [ -n "$target" ]; then
-    now=$(date +%s); [ "$target" -le "$now" ] && target=$((target+86400))
-    echo ">> limite atingido; dormindo ate $rt (~$(( (target-now)/60 ))min)" >&2
+  [ -z "$rt" ] && { echo 0; return; }
+  target=$(date -d "$rt" +%s 2>/dev/null) || { echo 0; return; }
+  now=$(date +%s); [ "$target" -le "$now" ] && target=$((target+86400))
+  echo "$target"
+}
+# choose_executor RESET_EPOCH NOW -> "cursor" enquanto o Claude estiver bloqueado e o Cursor disponivel; senao "claude".
+choose_executor() {
+  local reset_epoch="$1" now="$2"
+  if [ "$reset_epoch" -gt "$now" ] && cursor_ok; then echo cursor; else echo claude; fi
+}
+wait_reset()   {
+  # dorme ate o reset informado; se nao parsear, backoff cego
+  local target now
+  target=$(claude_reset_epoch); now=$(date +%s)
+  if [ "$target" -gt "$now" ]; then
+    echo ">> limite atingido; dormindo ate o reset (~$(( (target-now)/60 ))min)" >&2
     sleep $(( target-now+120 ))                  # +2min de folga
   else
     echo ">> limite atingido; dormindo ${BACKOFF}s" >&2
@@ -167,21 +195,55 @@ not_enough_at_deadline() {
 # CLAUDE_LOOP_LIB=1: so define as funcoes (pro self-test), nao roda o loop.
 [ -n "${CLAUDE_LOOP_LIB:-}" ] && return 0 2>/dev/null
 
+CLAUDE_RESET_EPOCH=0                             # >now enquanto o Claude estiver no limite
 iter=0
 while : ; do
   if done_check; then echo ">> DONE_CHECK satisfeito; concluido."; break; fi
   if past_cutoff; then echo ">> parando: dentro de ${SAFETY_MARGIN_MIN}min de $AVAILABLE_BY — reservando o limite pra voce."; break; fi
   if not_enough_at_deadline; then echo ">> parando: previsao de $(avail_at_deadline)% disponivel em $AVAILABLE_BY (< ${AVAILABLE_MIN}% exigido) — reservando o limite pra voce."; break; fi
   iter=$((iter+1)); [ "$iter" -gt "$MAX_ITERS" ] && { echo ">> teto MAX_ITERS=$MAX_ITERS atingido."; break; }
+
+  now=$(date +%s)
+  [ "$CLAUDE_RESET_EPOCH" -le "$now" ] && CLAUDE_RESET_EPOCH=0   # passou do reset -> failback pro Claude
+  executor=$(choose_executor "$CLAUDE_RESET_EPOCH" "$now")
   LOG="$LOGDIR/iter-$(printf '%03d' "$iter").log"
   RAWLOG="$LOGDIR/iter-$(printf '%03d' "$iter").raw.jsonl"
-  echo ">> ===== iteracao $iter (log: $LOG) ====="
+  echo ">> ===== iteracao $iter [$executor] (log: $LOG) ====="
+
+  if [ "$executor" = cursor ]; then
+    if run_cursor "$PROMPT"; then
+      if stuck; then echo ">> travado: $STUCK_LIMIT bloqueios seguidos em $STUCK_LOG. So um humano resolve — parando."; break; fi
+      [ -z "${DONE_CHECK:-}" ] && { echo ">> sem DONE_CHECK: rodou 1x, encerrando."; break; }
+    elif cursor_rate_limited; then
+      now=$(date +%s)
+      if [ "$CLAUDE_RESET_EPOCH" -gt "$now" ]; then
+        echo ">> Cursor tambem no limite; dormindo ate o reset do Claude (~$(( (CLAUDE_RESET_EPOCH-now)/60 ))min)." >&2
+        sleep $(( CLAUDE_RESET_EPOCH-now+120 )); CLAUDE_RESET_EPOCH=0
+      else
+        echo ">> Cursor no limite e reset do Claude desconhecido; backoff ${BACKOFF}s." >&2
+        sleep "$BACKOFF"; BACKOFF=$(( BACKOFF*2>MAX_BACKOFF?MAX_BACKOFF:BACKOFF*2 )); CLAUDE_RESET_EPOCH=0
+      fi
+    else
+      echo ">> erro nao relacionado a limite no Cursor; veja $LOG" >&2; exit 1
+    fi
+    continue
+  fi
+
+  # executor = claude
   if run "$PROMPT"; then
     BACKOFF=300                                  # sucesso: reseta o backoff
     if stuck; then echo ">> travado: ultimas $STUCK_LIMIT linhas de $STUCK_LOG sao bloqueio (nao rate-limit). So um humano resolve — parando."; break; fi
     [ -z "${DONE_CHECK:-}" ] && { echo ">> sem DONE_CHECK: rodou 1x, encerrando."; break; }
   elif rate_limited; then
-    wait_reset                                   # dorme e retenta a MESMA iteracao
+    now=$(date +%s); re=$(claude_reset_epoch)
+    [ "$re" -le "$now" ] && re=$(( now + CLAUDE_BLOCK_FALLBACK ))   # reset desconhecido -> bloqueio fixo
+    CLAUDE_RESET_EPOCH=$re
+    if cursor_ok; then
+      echo ">> Claude no limite; Cursor assume ate ~$(date -d "@$re" +%H:%M 2>/dev/null || echo '?') ($(( (re-now)/60 ))min). NAO dorme." >&2
+      # proxima iteracao ja escolhe o Cursor (CLAUDE_RESET_EPOCH > now)
+    else
+      wait_reset                                 # sem Cursor: dorme e retenta (comportamento antigo)
+    fi
   else
     echo ">> erro nao relacionado a limite; veja $LOG" >&2; exit 1
   fi
