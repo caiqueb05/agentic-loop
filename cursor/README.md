@@ -1,41 +1,42 @@
-# Cursor path (não use o bash motor aqui)
+# Cursor path (não use o bash motor no IDE)
 
 No **Cursor IDE**, o driver é a skill `/loop` + `/agentic-loop` (ou Automations).
 `claude-loop.sh` com `--dangerously-skip-permissions` é só para **Claude Code** AFK.
 
-## Failover Claude ↔ Cursor (Windows)
+## Failover Claude ↔ Cursor (Windows) — continuar de onde parou
 
-No Windows o Claude CLI roda no Git Bash; o `cursor-agent` nativo fica no WSL.
-O bridge é `cursor/cursor-wsl.sh`:
+Estado = disco (`tasks.md`, commits, arquivos). O loop passa o **mesmo prompt**
+nas duas engines; quando o Claude estoura o limite, a próxima iteração chama
+`cursor-wsl.sh` → `cursor-agent` no WSL, que lê `tasks.md` e pega a próxima
+`- [ ]` (ver `prompts/grind-failover.md`).
 
 ```bash
-# Git Bash, no repo alvo:
-export CURSOR="/c/Users/.../agentic-loop-fork/cursor/cursor-wsl.sh"
-export CURSOR_FALLBACK=auto          # default: assume no limite do Claude
-export CURSOR_API_KEY=...            # precisa existir tambem no WSL
+# Na raiz do repo Spec Kit (Git Bash):
+bash /c/Users/caique.bezerra/Downloads/agentic-loop-fork/dispatch-windows.sh
 
-# Testar o path do Cursor sem esperar o limite:
-EXECUTOR=cursor MAX_ITERS=1 ./claude-loop.sh "crie hello.txt com: cursor-works"
+# Ou pelo atalho do toollab-bot:
+bash .specify/dispatch-loop.sh
+
+# Forçar Cursor (teste do path):
+EXECUTOR=cursor MAX_ITERS=1 bash .specify/dispatch-loop.sh
 ```
 
-`EXECUTOR=auto|claude|cursor` — `cursor` forca o failover (teste); `auto` só troca
-quando o Claude estoura o limite. Na VM Linux os dois CLIs sao nativos: aponte
+Defaults do `dispatch-windows.sh`:
+- `CURSOR=$HOME/bin/cursor-wsl.sh` (ou `fork/cursor/cursor-wsl.sh`)
+- `CURSOR_FALLBACK=auto`
+- `DONE_CHECK` ignora `[MANUAL]`
+- prompt = `prompts/grind-failover.md` (bloco CONTINUIDADE)
+
+`CURSOR_API_KEY` precisa existir no WSL (`echo $CURSOR_API_KEY`). Na VM Linux:
 `CURSOR=cursor-agent` (sem wrapper).
 
-## Instalacao rapida
+## Instalacao rapida (Cursor IDE)
 
-1. Copie `commands/agentic-loop.md` e `commands/agentic-loop-intake.md` para
-   skills Cursor (ex.: `~/.cursor/skills/agentic-loop/SKILL.md`) ou mantenha
-   o espelho ja adaptado no seu `~/.cursor/skills/`.
+1. Copie `commands/agentic-loop.md` → skill Cursor se ainda nao houver.
 2. Copie `examples/agentic-loop.config.json` →
    `~/.cursor/standards/agentic-loop.config.json` (e/ou `.specify/` no projeto).
-3. No Cursor: `usage_guard: false` (nao ha widget de sessao 5h).
-4. Knobs espelhados do motor bash:
-   - `available_by` / `available_min` / `safety_margin_min` → reserva humana (so
-     relevante se um driver externo consultar usage; no Cursor costuma ficar `null`)
-   - `stuck_log` / `stuck_limit` → o worker ja escreve `.specify/agentic-loop.log`;
-     o bash `STUCK_*` le o mesmo arquivo quando voce usa `claude-loop.sh`
+3. No Cursor: `usage_guard: false`.
 
 ## Grind
 
-Siga `prompts/grind-canonical.md`.
+Preferir `prompts/grind-failover.md` no AFK; `grind-canonical.md` no interativo.

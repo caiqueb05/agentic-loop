@@ -55,6 +55,19 @@ exists), see `/agentic-loop-intake` instead.
   that, stop, leave the change uncommitted, log why, and notify. Never keep
   retrying — unbounded retries are how unattended loops burn tokens silently.
 
+## Continuity across Claude ↔ Cursor failover
+
+When `claude-loop.sh` / `dispatch-windows.sh` switches executors mid-feature
+(Claude hit a usage limit → Cursor takes the next iteration, or failback),
+**all progress is on disk**: `tasks.md` checkboxes, local commits, files.
+The same grind prompt is passed to both engines. On every invocation:
+
+1. Read `.specify/feature.json` + the feature's `tasks.md`.
+2. Take the first `- [ ]` that is **not** `[MANUAL]`.
+3. Never redo an already `[X]` task.
+
+Do not assume conversation memory from the previous executor — only disk.
+
 ## Outline
 
 1. **Locate prerequisites.** From the repo root, run whichever of these

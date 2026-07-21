@@ -53,4 +53,14 @@ cursor_ok() { return 0; }
 eq "$(choose_executor "$future" "$now")" "claude" "EXECUTOR=claude forca claude"
 EXECUTOR=auto
 
+# 9) cursor_ok aceita path absoluto executavel
+EXECUTOR=auto
+CURSOR_FALLBACK=auto
+fake_bin="$(mktemp)"
+chmod +x "$fake_bin"
+CURSOR="$fake_bin"
+cursor_ok && ok "cursor_ok com path absoluto -x" || bad "cursor_ok rejeitou path absoluto"
+rm -f "$fake_bin"
+CURSOR=cursor-agent
+
 [ "$fail" -eq 0 ] && echo "TODOS OS TESTES PASSARAM" || { echo "HOUVE FALHAS"; exit 1; }

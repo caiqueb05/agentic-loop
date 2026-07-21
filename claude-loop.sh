@@ -92,7 +92,14 @@ run()          { "$CLAUDE" -p --model "$MODEL" --effort "$EFFORT" --dangerously-
 run_cursor()   { "$CURSOR" -p --force --model "$CURSOR_MODEL" "$1" 2>&1 | tee "$RAWLOG" | tee "$LOG"; return "${PIPESTATUS[0]}"; }
 rate_limited() { grep -qiE "hit your limit|limit reached|reached .*limit|usage limit|rate limit|resets?[[:space:]]+[0-9]|too many requests|overloaded|429" "$RAWLOG"; }
 cursor_rate_limited() { grep -qiE "usage limit|rate limit|quota|too many requests|429|not enough|out of|insufficient" "$RAWLOG"; }
-cursor_ok()    { [ "$CURSOR_FALLBACK" = off ] && return 1; command -v "$CURSOR" >/dev/null 2>&1; }
+cursor_ok()    {
+  [ "$CURSOR_FALLBACK" = off ] && return 1
+  # aceita binario no PATH ou path absoluto executavel (ex.: cursor-wsl.sh no Windows)
+  if [ -n "$CURSOR" ] && { [ -x "$CURSOR" ] || command -v "$CURSOR" >/dev/null 2>&1; }; then
+    return 0
+  fi
+  return 1
+}
 # claude_reset_epoch: epoch do reset informado no RAWLOG ("resets 12:30am"); 0 se nao parsear.
 claude_reset_epoch() {
   local rt target now
